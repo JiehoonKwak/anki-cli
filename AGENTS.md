@@ -7,7 +7,3 @@ Read [STATE.md](STATE.md) for current work and the decision index, then [operati
 - Collection operations require the intended local profile and exclusive ownership. Enqueue records intent; it does not prove application or remote delivery. Read actual cards and the separate sync result before reporting an authorized operation complete.
 - [pyproject.toml](pyproject.toml) and [uv.lock](uv.lock) own packaging and pinned dependencies; [src/anki_cli](src/anki_cli) owns behavior and [tests](tests) contains isolated fixtures. Documentation work does not require opening a collection, draining jobs or syncing an account.
 - Personal study conventions and agent approval policies belong to the invoking workflow, not this public package. Preserve the requested scope when using search, clear, move or telemetry commands.
-
-## Cloud
-
-A hosted cloud VM ([cloud work](https://github.com/JiehoonKwak/jstack/blob/main/docs/agents/cloud-work.md)) has no Anki collection of the user's: run the tests, which use temporary collections, and never run a real drain there.
