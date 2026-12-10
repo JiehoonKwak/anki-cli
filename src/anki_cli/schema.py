@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import socket
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,6 +56,78 @@ def new_external_id() -> str:
 
 def stable_host() -> str:
     return socket.gethostname()
+
+
+SESSION_ENV_HARNESSES: tuple[tuple[str, str], ...] = (
+    ("CODEX_THREAD_ID", "codex"),
+    ("CLAUDE_CODE_SESSION_ID", "claude"),
+    ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
+    ("OPENCODE_SESSION_ID", "opencode"),
+    ("PI_SESSION_ID", "pi"),
+)
+
+MODEL_ENV_KEYS: tuple[str, ...] = (
+    "ANKI_CLI_MODEL",
+    "CODEX_MODEL",
+    "CLAUDE_MODEL",
+    "ANTIGRAVITY_MODEL",
+    "OPENCODE_MODEL",
+    "PI_MODEL",
+)
+
+
+def detect_created_by(
+    agent: str | None = None,
+    *,
+    session_id: str | None = None,
+    model: str | None = None,
+    cwd: str | None = None,
+    origin_context: str = "",
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    source_env = os.environ if env is None else env
+    detected_agent = ""
+    detected_session = ""
+    for env_key, harness in SESSION_ENV_HARNESSES:
+        value = (source_env.get(env_key) or "").strip()
+        if value:
+            detected_agent = harness
+            detected_session = value
+            break
+
+    explicit_agent = (agent or "").strip()
+    resolved_agent = explicit_agent if explicit_agent and explicit_agent != "auto" else (detected_agent or "unknown")
+    resolved_session = (session_id or "").strip() or detected_session
+    resolved_model = (model or "").strip()
+    if not resolved_model:
+        for env_key in MODEL_ENV_KEYS:
+            value = (source_env.get(env_key) or "").strip()
+            if value:
+                resolved_model = value
+                break
+
+    host = stable_host()
+    host_short = host.split(".")[0] or host
+    created_by: dict[str, Any] = {
+        "agent": resolved_agent,
+        "host": host,
+    }
+    if resolved_session:
+        created_by["session_id"] = resolved_session
+        if resolved_agent and resolved_agent != "unknown":
+            created_by["session_ref"] = f"{host_short}:{resolved_agent}:{resolved_session}"
+    if resolved_model:
+        created_by["model"] = resolved_model
+    resolved_cwd = (cwd or "").strip() or os.getcwd()
+    if resolved_cwd:
+        created_by["cwd"] = resolved_cwd
+    task_issue = (source_env.get("SWITCHBOARD_ISSUE") or "").strip()
+    if task_issue:
+        created_by["task"] = f"switchboard#{task_issue}"
+    cleaned_context = origin_context.strip()
+    if cleaned_context:
+        created_by["context"] = cleaned_context
+    return created_by
 
 
 def load_json_object(path) -> dict[str, Any]:
@@ -177,7 +251,12 @@ def build_upsert_job(
     render_mode: str = DEFAULT_RENDER_MODE,
     metadata: dict[str, Any] | None = None,
     notetype: str = DEFAULT_NOTETYPE,
-    agent: str = "unknown",
+    agent: str | None = None,
+    session_id: str | None = None,
+    model: str | None = None,
+    origin_cwd: str | None = None,
+    origin_context: str = "",
+    env: Mapping[str, str] | None = None,
     front_media_files: list[str] | None = None,
     back_media_files: list[str] | None = None,
     media_items: list[dict[str, Any]] | None = None,
@@ -205,10 +284,14 @@ def build_upsert_job(
         "job_id": new_job_id(),
         "operation": "upsert_note",
         "created_at": now_iso(),
-        "created_by": {
-            "agent": agent,
-            "host": stable_host(),
-        },
+        "created_by": detect_created_by(
+            agent,
+            session_id=session_id,
+            model=model,
+            cwd=origin_cwd,
+            origin_context=origin_context,
+            env=env,
+        ),
         "target": {
             "deck": deck.strip(),
             "notetype": notetype,
