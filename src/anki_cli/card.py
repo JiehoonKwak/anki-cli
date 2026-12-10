@@ -186,17 +186,68 @@ def _phone_document(card: str, *, night: bool) -> str:
 </head><body class="{body_class}">{card}</body></html>"""
 
 
-def rendered_fields(job: dict[str, Any]) -> dict[str, str]:
+def parse_meta_json(raw: str) -> dict[str, Any]:
+    if not raw or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(html.unescape(raw))
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _build_origin(job: dict[str, Any]) -> dict[str, Any]:
+    origin: dict[str, Any] = {}
+    created_by = job.get("created_by")
+    if isinstance(created_by, dict):
+        origin.update(created_by)
+    if job.get("created_at"):
+        origin["created_at"] = job["created_at"]
+    if job.get("job_id"):
+        origin["job_id"] = job["job_id"]
+    return origin
+
+
+def rendered_fields(job: dict[str, Any], *, existing_meta: dict[str, Any] | None = None) -> dict[str, str]:
     note = job["note"]
     mode = note.get("render_mode", "markdown-safe")
-    meta = {
+    current_origin = _build_origin(job)
+    origin = current_origin
+    last_updated_by: dict[str, Any] | None = None
+    updated_at: str | None = None
+    if existing_meta:
+        prior_origin = existing_meta.get("origin")
+        if isinstance(prior_origin, dict) and prior_origin:
+            origin = dict(prior_origin)
+        else:
+            synthesized: dict[str, Any] = {}
+            prior_created_by = existing_meta.get("created_by")
+            if isinstance(prior_created_by, dict):
+                synthesized.update(prior_created_by)
+            if existing_meta.get("created_at"):
+                synthesized["created_at"] = existing_meta["created_at"]
+            if existing_meta.get("job_id"):
+                synthesized["job_id"] = existing_meta["job_id"]
+            if synthesized:
+                origin = synthesized
+        if not origin.get("context") and current_origin.get("context"):
+            origin["context"] = current_origin["context"]
+        last_updated_by = dict(job.get("created_by", {}))
+        updated_at = job.get("created_at")
+
+    meta: dict[str, Any] = {
         **note.get("metadata", {}),
         "job_id": job["job_id"],
         "created_at": job.get("created_at"),
         "created_by": job.get("created_by", {}),
+        "origin": origin,
         "render_mode": mode,
         "media": media_metadata(note.get("media", [])),
     }
+    if last_updated_by is not None:
+        meta["last_updated_by"] = last_updated_by
+    if updated_at is not None:
+        meta["updated_at"] = updated_at
     front = render_field(note["front"], mode)
     back = render_field(note["back"], mode)
     for media in note.get("media", []):

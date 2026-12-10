@@ -23,7 +23,7 @@ from .queue import (
     read_json,
     read_ledger,
 )
-from .card import ensure_notetype, render_preview_html, rendered_fields
+from .card import ensure_notetype, parse_meta_json, render_preview_html, rendered_fields
 from .schema import DEFAULT_NOTETYPE, SchemaError, build_upsert_job, now_iso, validate_job
 
 
@@ -189,10 +189,11 @@ def upsert_job(client: AnkiClient, job: dict[str, Any]) -> dict[str, Any]:
     notetype = target.get("notetype", DEFAULT_NOTETYPE)
     ensure_deck(client, deck)
     ensure_notetype(client, notetype)
-    fields = rendered_fields(job)
     for media in note.get("media", []):
         client.store_media_file(media["filename"], media["path"])
     existing = find_note_by_external_id(client, notetype, note["external_id"])
+    existing_meta = parse_meta_json(note_field(existing, "MetaJSON")) if existing is not None else None
+    fields = rendered_fields(job, existing_meta=existing_meta)
     tags = list(note.get("tags", []))
     if existing is None:
         note_id = client.add_note(deck, notetype, fields, tags)
@@ -262,6 +263,10 @@ def cmd_enqueue_upsert(args: argparse.Namespace) -> int:
         metadata=metadata,
         notetype=args.notetype,
         agent=args.agent,
+        session_id=args.session_id,
+        model=args.model,
+        origin_cwd=args.origin_cwd,
+        origin_context=args.origin_context or "",
         front_media_files=args.front_media_file or [],
         back_media_files=args.back_media_file or [],
         media_items=media_items,
@@ -377,6 +382,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
                     "job_id": job["job_id"],
                     "updated_at": now_iso(),
                     "source_hash": job["note"].get("source_hash", ""),
+                    "created_by": job.get("created_by", {}),
                     "action": result["action"],
                 },
             )
@@ -599,7 +605,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Image/media file to store in Anki and append to the back; repeatable.",
     )
     upsert.add_argument("--notetype", default=DEFAULT_NOTETYPE)
-    upsert.add_argument("--agent", default="codex")
+    upsert.add_argument("--agent", default=None, help="Calling agent/harness name; auto-detected from session env vars when omitted.")
+    upsert.add_argument("--session-id", help="Originating agent session/conversation ID; auto-detected from env vars when omitted.")
+    upsert.add_argument("--model", help="Originating model name; auto-detected from env vars when omitted.")
+    upsert.add_argument("--origin-cwd", help="Working directory where the card was authored; defaults to current working directory.")
+    upsert.add_argument("--origin-context", help="Short 1-line note explaining why or in what context this card was created.")
     upsert.set_defaults(func=cmd_enqueue_upsert)
 
     drain = sub.add_parser("drain")
