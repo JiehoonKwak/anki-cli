@@ -94,10 +94,29 @@ def ensure_deck(client: AnkiClient, deck: str) -> None:
 
 
 SCHEDULING_KEYS = ["cardId", "note", "ord", "type", "queue", "due", "interval", "reps", "lapses"]
+CARD_DETAIL_KEYS = ["cardId", "deckName", "ord", "type", "queue", "due", "interval", "reps", "lapses", "mod", "flags"]
 
 
 def core_card_state(info: dict[str, Any]) -> dict[str, Any]:
     return {key: info.get(key) for key in SCHEDULING_KEYS}
+
+
+def attach_card_details(client: AnkiClient, infos: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    card_ids = [int(cid) for info in infos for cid in info.get("cards", [])]
+    cards_by_id = {
+        int(card["cardId"]): {key: card.get(key) for key in CARD_DETAIL_KEYS}
+        for card in (client.cards_info(card_ids) if card_ids else [])
+    }
+    enriched: list[dict[str, Any]] = []
+    for info in infos:
+        item = dict(info)
+        item["card_details"] = [
+            cards_by_id[int(cid)]
+            for cid in info.get("cards", [])
+            if int(cid) in cards_by_id
+        ]
+        enriched.append(item)
+    return enriched
 
 
 def move_cards_to_deck(
@@ -444,7 +463,10 @@ def cmd_find(args: argparse.Namespace) -> int:
         client.sync()
     if args.external_id:
         info = find_note_by_external_id(client, args.notetype or DEFAULT_NOTETYPE, args.external_id)
-        print_json({"mode": "live", "count": 1 if info else 0, "items": [info] if info else []})
+        items = [info] if info else []
+        if args.include_cards and items:
+            items = attach_card_details(client, items)
+        print_json({"mode": "live", "count": len(items), "items": items})
         return 0
     query_parts = []
     if args.notetype:
@@ -453,11 +475,19 @@ def cmd_find(args: argparse.Namespace) -> int:
         query_parts.append(f'deck:"{args.deck}"')
     for tag in args.tag or []:
         query_parts.append(f"tag:{tag}")
+    for tag in args.exclude_tag or []:
+        query_parts.append(f"-tag:{tag}")
     if args.marked:
         query_parts.append("tag:marked")
+    if args.suspended:
+        query_parts.append("is:suspended")
     if args.flag is not None:
         query_parts.append(f"flag:{args.flag}")
+    if args.query:
+        query_parts.append(args.query)
     infos = client.notes_info(query=" ".join(query_parts))
+    if args.include_cards and infos:
+        infos = attach_card_details(client, infos)
     print_json({"mode": "live", "count": len(infos), "items": infos})
     return 0
 
@@ -659,8 +689,12 @@ def build_parser() -> argparse.ArgumentParser:
     find.add_argument("--external-id")
     find.add_argument("--deck")
     find.add_argument("--tag", action="append")
+    find.add_argument("--exclude-tag", action="append", help="Exclude notes matching a tag or wildcard (e.g. archive::*); repeatable.")
     find.add_argument("--marked", action="store_true", help="Find Anki's marked cards/notes (tag:marked).")
+    find.add_argument("--suspended", action="store_true", help="Find notes with suspended cards (is:suspended).")
     find.add_argument("--flag", type=int, choices=[1, 2, 3, 4], help="Find cards/notes with a given Anki flag color number.")
+    find.add_argument("--query", help="Additional Anki search terms to intersect with other live filters.")
+    find.add_argument("--include-cards", action="store_true", help="Include concise per-card deck, queue, mod, and review counts.")
     find.add_argument("--sync-first", action="store_true", help="Sync before live search, useful after marking cards on AnkiMobile.")
     find.add_argument("--notetype", help="Restrict to a note type. Omitted by default so mobile Mark/Flag searches see all decks.")
     find.set_defaults(func=cmd_find)

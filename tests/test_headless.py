@@ -568,3 +568,52 @@ def test_app_launch_options_are_not_in_cli(tmp_path):
         main(["--root", str(tmp_path), "drain", "--ensure-anki"])
     with pytest.raises(SystemExit):
         main(["ensure-anki"])
+
+
+def test_find_suspended_excludes_tags_and_attaches_card_details(
+    collection_path, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("ANKI_CLI_COLLECTION", str(collection_path))
+    with client_scope():
+        c = get_client()
+        nid_active = upsert_job(c, job(external_id="test:active", deck="deck::active"))["note_id"]
+        nid_pending = upsert_job(c, job(external_id="test:pending", deck="deck::bio"))["note_id"]
+        nid_archived = upsert_job(
+            c, job(external_id="test:archived", deck="deck::bio", tags=["archive::old"])
+        )["note_id"]
+        nid_reviewed = upsert_job(
+            c, job(external_id="test:reviewed", deck="deck::bio", tags=["suspend_reviewed"])
+        )["note_id"]
+        for nid in (nid_pending, nid_archived, nid_reviewed):
+            cid = c.notes_info(notes=[nid])[0]["cards"][0]
+            c.col.sched.suspend_cards([cid])
+        # Verify active card stays unsuspended.
+        assert c.cards_info(c.notes_info(notes=[nid_active])[0]["cards"])[0]["queue"] != -1
+
+    rc = main(
+        [
+            "--root",
+            str(tmp_path),
+            "find",
+            "--live",
+            "--suspended",
+            "--exclude-tag",
+            "archive::*",
+            "--exclude-tag",
+            "suspend_reviewed",
+            "--include-cards",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["count"] == 1
+    item = payload["items"][0]
+    assert item["fields"]["ExternalID"]["value"] == "test:pending"
+    assert len(item["card_details"]) == 1
+    detail = item["card_details"][0]
+    assert detail["deckName"] == "deck::bio"
+    assert detail["queue"] == -1
+    assert detail["mod"] > 0
+    assert detail["reps"] == 0
+    assert detail["lapses"] == 0
+
