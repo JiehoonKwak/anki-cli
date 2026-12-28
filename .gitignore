@@ -10,3 +10,6 @@ state/
 *.anki2
 *.colpkg
 prefs21.db
+.agents/interview/
+.agents/clean/
+synced/
